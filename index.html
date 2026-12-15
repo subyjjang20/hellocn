@@ -2216,10 +2216,17 @@
     deferredRemoteRefresh = false;
     isApplyingRemoteUpdate = true;
     try {
-      if (Array.isArray(explicitData) && explicitData.length > 0) {
-        window.luckysheet.jfrefreshgrid(explicitData);
+      const targetData = (Array.isArray(explicitData) && explicitData.length > 0)
+        ? explicitData
+        : (getActiveSheetObj()?.data || null);
+
+      if (Array.isArray(targetData) && targetData.length > 0) {
+        window.luckysheet.jfrefreshgrid(targetData);
       } else {
         window.luckysheet.jfrefreshgrid();
+      }
+      if (typeof window.luckysheet?.luckysheetrefreshgrid === 'function') {
+        window.luckysheet.luckysheetrefreshgrid();
       }
     } catch (e) {
       console.warn("그리드 갱신 경고:", e);
@@ -5992,6 +5999,16 @@
         }, 30);
       });
 
+      document.addEventListener('focusout', (e) => {
+        if (e.target && e.target.id === 'luckysheet-rich-text-editor') {
+          setTimeout(() => {
+            if (deferredRemoteRefresh && !isComposingKorean && !isCellEditorActive()) {
+              safeRefreshGrid();
+            }
+          }, 40);
+        }
+      });
+
       container.addEventListener('copy', () => {
         captureCurrentSelectionAsCopied();
       });
@@ -6779,7 +6796,10 @@
         }
 
         if (targetSheet.status == 1) {
-          safeRefreshGrid();
+          safeRefreshGrid(targetSheet.data && targetSheet.data.length > 0 ? targetSheet.data : null);
+          if (typeof renderRemoteCellCursors === 'function') {
+            renderRemoteCellCursors();
+          }
         }
 
         dbStatusIndicator.classList.remove('saving', 'error');
