@@ -263,6 +263,27 @@
   </div>
 </div>
 
+<!-- 시작 진단: 프로그램이 멈추면 원인을 화면에 표시 -->
+<script id="hellocn-boot-watchdog">
+(function () {
+  function show(title, desc) {
+    var ov = document.getElementById('ip-gate-overlay');
+    if (!ov || getComputedStyle(ov).display === 'none') return;
+    var ti = document.getElementById('ip-gate-title'), de = document.getElementById('ip-gate-desc');
+    var sp = document.getElementById('ip-gate-spinner'), ic = document.getElementById('ip-gate-icon');
+    ti.innerText = title; ti.style.color = '#d93025'; de.innerText = desc;
+    if (sp) sp.style.display = 'none'; if (ic) ic.style.display = 'inline-flex';
+  }
+  window.addEventListener('error', function (e) {
+    if (!window.__hellocnIpDone) show('프로그램 시작 오류', String(e.message || '스크립트 오류') + (e.filename ? ' (' + String(e.filename).split('/').pop() + ':' + e.lineno + ')' : ''));
+  });
+  setTimeout(function () {
+    if (!window.__hellocnBooted) show('프로그램을 불러오지 못했습니다', 'Firebase 스크립트(www.gstatic.com)를 불러오지 못했습니다.\n· 파일 미리보기 창이 아니라, 기존 v8 을 쓰던 실제 접속 주소(서버)에 올려서 열어 주세요.\n· 사내 방화벽이 gstatic.com 을 막고 있지 않은지 확인해 주세요.');
+    else if (!window.__hellocnIpDone) show('사내망 확인이 지연되고 있습니다', 'IP 확인 서비스(api.ipify.org, ipinfo.io, cloudflare.com) 응답이 없습니다. 네트워크 상태를 확인한 뒤 새로고침해 주세요.');
+  }, 20000);
+})();
+</script>
+
 <!-- 로그인 화면 -->
 <div id="login-screen" class="screen active">
   <form id="login-form" class="login-box">
@@ -548,6 +569,8 @@
   import { initializeApp } from "https://www.gstatic.com/firebasejs/10.4.0/firebase-app.js";
   import { getAuth, setPersistence, browserSessionPersistence, signInWithEmailAndPassword, createUserWithEmailAndPassword, updatePassword, deleteUser, signOut, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.4.0/firebase-auth.js";
   import { initializeFirestore, doc, setDoc, getDoc, getDocs, deleteDoc, onSnapshot, collection, runTransaction, writeBatch, query, where, orderBy, limit, serverTimestamp, Timestamp } from "https://www.gstatic.com/firebasejs/10.4.0/firebase-firestore.js";
+
+  window.__hellocnBooted = true; // 외부 스크립트(Firebase) 로드 성공 표시 (시작 진단용)
 
   const firebaseConfig = {
     apiKey: "AIzaSyALzPfEZrPFtS9JTtqWs6blOolUElOWgBI",
@@ -970,6 +993,7 @@ const OT = (() => {
     const desc = document.getElementById('ip-gate-desc');
 
     const detectedIp = await checkCompanyIpAccess();
+    window.__hellocnIpDone = true;
 
     if (detectedIp === ALLOWED_COMPANY_IP) {
       isCompanyIpVerified = true;
@@ -1566,6 +1590,19 @@ const OT = (() => {
     return { id: m.id, params: p };
   }
 
+  // 수식 엔진 캐시 확대: Univer 기본값(수식 5,000개)을 넘으면 변경 때마다 모든 수식을 다시 해석해 화면이 멈칫거림
+  function tuneFormulaEngine(ui) {
+    try {
+      const fsvc = ui.univer.__getInjector().get(window.UniverEngineFormula.IFunctionService);
+      const cache = fsvc && fsvc._cacheService;
+      if (!cache || cache.__hellocnTuned || !cache._asts) return;
+      const { LRUMap } = window.UniverCore;
+      cache._asts = new LRUMap(400000);
+      cache._lexerTrees = new LRUMap(100000);
+      cache.__hellocnTuned = true;
+    } catch (e) { console.warn('[수식 캐시 조정 실패]', e?.message || e); }
+  }
+
   // 정본(canonical)·기록 재생용 화면 없는 Univer (모델 플러그인만 등록)
   function createHeadlessUniver() {
     const { Univer, LocaleType, LogLevel, ICommandService, UniverInstanceType } = window.UniverCore;
@@ -2101,10 +2138,11 @@ const OT = (() => {
     uiNeedsCheck: false, checkTimer: null, lastCheckAt: 0, lastResyncAt: 0, resyncStreak: 0, autoResyncDisabled: false,
     opsSinceSnap: 0, lastSnapMs: Date.now(), snapshotting: false,
     lastRemoteAt: 0, lastLocalAt: 0,
-    savedFilters: new Map()
+    savedFilters: new Map(),
+    touchedSheets: new Set(), fullCheckNext: true
   };
   const MY_SID = clientSessionId;
-  window.__hellocn = { CS, OT, check: () => runConsistencyCheck(), normalize: (d) => normalizeForCompare(d), workbookHash: (d) => workbookHash(d), uiData: () => uiData(), canonicalData: () => canonicalData() }; // 진단용 (개발자도구)
+  window.__hellocn = { CS, OT, check: () => runConsistencyCheck(), fp: (ids) => ({ ui: workbookFingerprint(uiWorkbookModel(), ids), canon: workbookFingerprint(CS.canon.unit(), ids) }), normalize: (d) => normalizeForCompare(d), workbookHash: (d) => workbookHash(d), uiData: () => uiData(), canonicalData: () => canonicalData() }; // 진단용 (개발자도구)
   const opKeyOf = (ts, id) => `${String(ts.seconds).padStart(11, '0')}.${String(ts.nanoseconds).padStart(9, '0')}|${id}`;
   const keyMs = (key) => { if (!key) return 0; const [a] = String(key).split('|'); const [s, n] = a.split('.'); return Number(s) * 1000 + Math.floor(Number(n || 0) / 1e6); };
 
@@ -2421,6 +2459,7 @@ const OT = (() => {
           console.warn('[정본] 늦게 도착한 기록 감지 → 정본 재계산');
           await rebuildCanonical();
           CS.uiNeedsCheck = true;
+          CS.fullCheckNext = true;
           continue;
         }
         await Promise.all(recs.map(r => decodeOp(r)));
@@ -2451,7 +2490,7 @@ const OT = (() => {
       return;
     }
     const res = CS.canonCore.process({ key: rec.key, sid: rec.sid, base: rec.base, muts: rec.muts || [] });
-    for (const m of res.muts) CS.canon.apply(m);
+    for (const m of res.muts) { CS.canon.apply(m); const sid = OT.sheetOf(m); if (sid) CS.touchedSheets.add(sid); else CS.fullCheckNext = true; }
     CS.lastKey = rec.key;
     CS.processedIds.add(rec.id);
     CS.opsSinceSnap++;
@@ -2596,7 +2635,7 @@ const OT = (() => {
     const sh = cu ? cu.getSheetBySheetId(sheetId) : null;
     if (!sh) return;
     let data;
-    try { data = sh.getSnapshot ? sh.getSnapshot() : null; } catch (_) { data = null; }
+    try { data = sh.getConfig ? sh.getConfig() : (sh.getSnapshot ? sh.getSnapshot() : null); } catch (_) { data = null; }
     if (!data) return;
     const next = computeColRules(data);
     const prev = CS.maskRules.get(sheetId) || {};
@@ -2625,6 +2664,54 @@ const OT = (() => {
   function canonicalData() { return CS.canon ? CS.canon.save() : null; }
   function uiData() { try { const wb = uiWorkbookModel(); if (!wb) { console.warn('[화면] 워크북 없음'); return null; } return wb.save(); } catch (e) { console.warn('[화면] 저장 실패', e?.message || e); return null; } }
 
+  // 빠른 시트 지문: 셀을 복사하지 않고 모델을 직접 순회 (대용량에서도 수십 ms)
+  function sheetFingerprint(ws, styles) {
+    if (!ws) return 'none';
+    let h = 0x811c9dc5, n = 0;
+    const mix = (str) => { for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619); } };
+    const styleCache = new Map();
+    const styleStr = (st) => {
+      if (!st) return '';
+      if (typeof st === 'string') {
+        if (styleCache.has(st)) return styleCache.get(st);
+        const o = styles ? styles.get(st) : null;
+        const out = o && Object.keys(o).length ? stableStringify(o) : '';
+        styleCache.set(st, out);
+        return out;
+      }
+      return Object.keys(st).length ? stableStringify(st) : '';
+    };
+    ws.getCellMatrix().forValue((r, c, cell) => {
+      if (!cell) return;
+      let v = cell.v, p = cell.p, custom = cell.custom;
+      if (custom && custom.__mm !== undefined) {
+        if (v === custom.__mm) { v = custom.__mr; p = custom.__mp || null; }
+        custom = stripMaskMarkers(custom);
+      }
+      let part = '';
+      if (cell.f) part = 'f' + cell.f;
+      else if (cell.si) part = 's' + cell.si;
+      else if (p && p.body && typeof p.body.dataStream === 'string') part = 't' + p.body.dataStream.replace(/\r\n$/, '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+      else if (v !== undefined && v !== null && v !== '') part = 'v' + String(v);
+      const ss = styleStr(cell.s);
+      const cs = custom && Object.keys(custom).length ? stableStringify(custom) : '';
+      if (!part && !ss && !cs) return;
+      mix(r + ',' + c + ':' + part + '|' + ss + '|' + cs + ';');
+      n++;
+    });
+    const cfg = ws.getConfig();
+    const hid = (obj, extra) => { const o = []; for (const k of Object.keys(obj || {})) { const it = obj[k] || {}; if (it.hd || (extra && it[extra] !== undefined)) o.push(k + ':' + (it.hd ? 1 : 0) + ':' + (extra ? it[extra] : '')); } return o.sort().join(','); };
+    mix('|' + cfg.name + '|' + (cfg.hidden ? 1 : 0) + '|' + cfg.rowCount + '|' + cfg.columnCount + '|' + (cfg.mergeData || []).map(m => [m.startRow, m.endRow, m.startColumn, m.endColumn].join(',')).sort().join(';') + '|' + hid(cfg.rowData) + '|' + hid(cfg.columnData, 'w'));
+    return (h >>> 0).toString(16) + ':' + n;
+  }
+  function workbookFingerprint(wb, sheetIds) {
+    if (!wb) return { order: '', sheets: {} };
+    const styles = wb.getStyles();
+    const order = wb.getSheetOrders ? wb.getSheetOrders() : (wb.getConfig().sheetOrder || []);
+    const sheets = {};
+    for (const sid of (sheetIds || order)) sheets[sid] = sheetFingerprint(wb.getSheetBySheetId(sid), styles);
+    return { order: order.join(','), sheets };
+  }
   function describeDiff(a, b) {
     const out = [];
     for (const sid of Object.keys(b.sheets || {})) {
@@ -2653,10 +2740,14 @@ const OT = (() => {
     CS.forceResync = false;
     CS.uiNeedsCheck = false;
     if (force) { resyncUi('mask'); return; }
-    const ua = normalizeForCompare(uiData()), cb = normalizeForCompare(canonicalData());
-    const a = hashString(stableStringify(ua)), b = hashString(stableStringify(cb));
-    if (a === b) { CS.resyncStreak = 0; return; }
-    console.warn('[정합성] 화면과 정본이 다름 → 자동 재동기화', describeDiff(ua, cb));
+    const touched = CS.touchedSheets && CS.touchedSheets.size && !CS.fullCheckNext ? [...CS.touchedSheets] : null;
+    CS.touchedSheets = new Set();
+    CS.fullCheckNext = false;
+    const fa = workbookFingerprint(uiWorkbookModel(), touched), fb = workbookFingerprint(CS.canon.unit(), touched);
+    if (stableStringify(fa) === stableStringify(fb)) { CS.resyncStreak = 0; return; }
+    let detail = '';
+    try { detail = describeDiff(normalizeForCompare(uiData()), normalizeForCompare(canonicalData())); } catch (_) {}
+    console.warn('[정합성] 화면과 정본이 다름 → 자동 재동기화', detail);
     if (Date.now() - CS.lastResyncAt < 20000) CS.resyncStreak++; else CS.resyncStreak = 0;
     if (CS.resyncStreak >= 3) { CS.autoResyncDisabled = true; console.error('[정합성] 반복 불일치: 자동 재동기화 중지'); return; }
     resyncUi('consistency');
@@ -2707,6 +2798,7 @@ const OT = (() => {
     CS.suppressCapture++;
     try {
       CS.ui.univer.createUnit(window.UniverCore.UniverInstanceType.UNIVER_SHEET, d);
+      tuneFormulaEngine(CS.ui);
     } finally { CS.suppressCapture--; }
     if (activeSheetId) setTimeout(() => { try { const wb = uiWorkbook(); const ws = wb?.getSheetBySheetId(activeSheetId); if (ws) { CS.suppressCapture++; try { wb.setActiveSheet(ws); } finally { CS.suppressCapture--; } } } catch (_) {} }, 0);
   }
@@ -2866,8 +2958,8 @@ const OT = (() => {
     processConfirmed();
     installCustomMenus();
     setInterval(() => { maybeAutoSnapshot(); }, 60000);
-    // 안전망: 다른 사람 변경이 있었으면 15초마다 화면·정본 일치 여부 확인
-    setInterval(() => { if (CS.dirtySinceCheck && !CS.editing && Date.now() - CS.lastRemoteAt > 3000) maybeCheckConsistency(true); }, 15000);
+    // 안전망: 다른 사람 변경이 있었으면 30초마다 (바뀐 시트만) 화면·정본 일치 여부 확인
+    setInterval(() => { if (CS.dirtySinceCheck && !CS.editing && Date.now() - CS.lastRemoteAt > 5000) maybeCheckConsistency(true); }, 30000);
     listenPresence();
     schedulePresenceUpdate(true);
     checkV8ImportBanner();
